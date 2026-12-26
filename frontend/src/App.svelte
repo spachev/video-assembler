@@ -5,6 +5,8 @@
   let musicThemes = [];
   let config = { default_font: 'Sans', default_font_size: 36, output_filename: 'assembled_output.mp4', production_dir: '' };
 
+  let loading = true;
+
   // Map of filename -> settings object (persists while switching videos)
   let videoState = {};
   let selectedName = null;
@@ -23,6 +25,9 @@
   let statusMsg = '';
   let errorMsg = '';
 
+  let previewOutputName = '';
+  let outputPreviewUrl = '';
+
   const fonts = ['Sans', 'Serif', 'Monospace', 'Arial', 'DejaVu Sans', 'Liberation Sans', 'Courier New', 'Georgia'];
   const positions = [
     { value: 'bottom-center', label: 'Bottom Center' },
@@ -34,6 +39,18 @@
     { value: 'center', label: 'Center' }
   ];
 
+  function buildTimestampedFilename(baseName) {
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
+    const name = baseName || 'assembled_output.mp4';
+    const dot = name.lastIndexOf('.');
+    if (dot > 0) {
+      return `${name.slice(0, dot)}_${stamp}${name.slice(dot)}`;
+    }
+    return `${name}_${stamp}.mp4`;
+  }
+
   onMount(async () => {
     try {
       const [cfgRes, vidRes, musRes] = await Promise.all([
@@ -41,7 +58,10 @@
         fetch('/api/videos'),
         fetch('/api/music')
       ]);
-      if (cfgRes.ok) config = await cfgRes.json();
+      if (cfgRes.ok) {
+        config = await cfgRes.json();
+        previewOutputName = buildTimestampedFilename(config.output_filename);
+      }
       if (musRes.ok) musicThemes = await musRes.json();
       if (vidRes.ok) {
         videos = await vidRes.json();
@@ -64,6 +84,8 @@
       }
     } catch (e) {
       errorMsg = `Failed to load initial data: ${e.message}`;
+    } finally {
+      loading = false;
     }
   });
 
@@ -174,6 +196,8 @@
   async function assemble() {
     errorMsg = '';
     statusMsg = '';
+    outputPreviewUrl = '';
+
     const clips = videos
       .filter((v) => videoState[v.filename]?.include)
       .map((v) => {
@@ -196,13 +220,16 @@
       return;
     }
 
+    const outputName = buildTimestampedFilename(config.output_filename);
+    previewOutputName = outputName;
+
     assembling = true;
-    statusMsg = `Assembling ${clips.length} video(s) with ffmpeg...`;
+    statusMsg = `Assembling ${clips.length} video(s) into ${outputName}...`;
     try {
       const res = await fetch('/api/assemble', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clips, output_filename: config.output_filename })
+        body: JSON.stringify({ clips, output_filename: outputName })
       });
       const data = await res.json();
       if (!res.ok) {
@@ -210,6 +237,7 @@
         statusMsg = '';
       } else {
         statusMsg = `Done! Output saved to: ${data.output_path}`;
+        outputPreviewUrl = `/api/media/production/${encodeURIComponent(outputName)}`;
       }
     } catch (e) {
       errorMsg = e.message;
@@ -224,25 +252,33 @@
   <aside class="sidebar">
     <h2>Videos ({videos.length})</h2>
     <div class="video-list">
-      {#each videos as v (v.filename)}
-        <div class="video-item" class:active={v.filename === selectedName}>
-          <input
-            type="checkbox"
-            bind:checked={videoState[v.filename].include}
-            title="Include in final video"
-          />
-          <button class="video-btn" on:click={() => selectVideo(v.filename)}>
-            <div class="vname">{v.filename}</div>
-            <div class="vmeta">
-              {v.timestamp} · {videoState[v.filename].start.toFixed(2)}s → {videoState[v.filename].end.toFixed(2)}s
-            </div>
-          </button>
-        </div>
-      {/each}
+      {#if loading}
+        <p class="muted">Loading...</p>
+      {:else if videos.length === 0}
+        <p class="muted">No videos found in <code>video_dir</code>.</p>
+      {:else}
+        {#each videos as v (v.filename)}
+          <div class="video-item" class:active={v.filename === selectedName}>
+            <input
+              type="checkbox"
+              bind:checked={videoState[v.filename].include}
+              title="Include in final video"
+            />
+            <button class="video-btn" on:click={() => selectVideo(v.filename)}>
+              <div class="vname">{v.filename}</div>
+              <div class="vmeta">
+                {v.timestamp} · {videoState[v.filename].start.toFixed(2)}s → {videoState[v.filename].end.toFixed(2)}s
+              </div>
+            </button>
+          </div>
+        {/each}
+      {/if}
     </div>
 
     <div class="assemble-box">
-      <div class="output-info">Output: {config.output_filename}</div>
+      <div class="output-info">
+        Output preview: <code>{previewOutputName || config.output_filename}</code>
+      </div>
       <button class="primary full" on:click={assemble} disabled={assembling || includedCount === 0}>
         {assembling ? 'Assembling...' : `Assemble (${includedCount})`}
       </button>
@@ -252,7 +288,9 @@
   </aside>
 
   <main class="workspace">
-    {#if selectedVideo && activeState}
+    {#if loading}
+      <p class="muted">Loading...</p>
+    {:else if selectedVideo && activeState}
       <div class="player-wrap">
         <!-- svelte-ignore a11y-media-has-caption -->
         <video
@@ -360,6 +398,14 @@
           </label>
         </section>
       </div>
+
+      {#if outputPreviewUrl}
+        <section class="card">
+          <h3>Output Preview ({previewOutputName})</h3>
+          <!-- svelte-ignore a11y-media-has-caption -->
+          <video class="output-video" src={outputPreviewUrl} controls></video>
+        </section>
+      {/if}
     {:else}
       <p class="muted">No videos found in <code>video_dir</code>.</p>
     {/if}
@@ -420,7 +466,7 @@
     padding-top: 10px;
     margin-top: 10px;
   }
-  .output-info { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .output-info { font-size: 12px; color: var(--muted); margin-bottom: 6px; word-break: break-all; }
   .full { width: 100%; padding: 10px; }
   .msg { font-size: 12px; margin-top: 8px; word-break: break-word; }
   .msg.ok { color: var(--ok); }
@@ -433,7 +479,8 @@
     flex-direction: column;
     gap: 14px;
   }
-  .player-wrap video {
+  .player-wrap video,
+  .output-video {
     width: 100%;
     max-height: 55vh;
     background: #000;

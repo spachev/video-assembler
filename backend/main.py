@@ -216,6 +216,14 @@ class AssembleRequest(BaseModel):
     clips: List[ClipSpec]
     output_filename: Optional[str] = None
 
+@app.get("/api/media/production/{filename}")
+def serve_production(filename: str):
+    cfg = load_config()
+    prod_dir = Path(cfg["production_dir"]).resolve()
+    path = (prod_dir / filename).resolve()
+    if not path.is_file() or path.parent != prod_dir:
+        raise HTTPException(status_code=404, detail="Output video not found")
+    return FileResponse(path)
 
 @app.post("/api/assemble")
 def assemble_video(req: AssembleRequest):
