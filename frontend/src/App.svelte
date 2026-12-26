@@ -1,0 +1,474 @@
+<script>
+  import { onMount } from 'svelte';
+
+  let videos = [];
+  let musicThemes = [];
+  let config = { default_font: 'Sans', default_font_size: 36, output_filename: 'assembled_output.mp4', production_dir: '' };
+
+  // Map of filename -> settings object (persists while switching videos)
+  let videoState = {};
+  let selectedName = null;
+
+  let videoEl;
+  let currentTime = 0;
+  let duration = 0;
+  let manualTimeInput = '0.000';
+
+  // Zoom window for the timeline slider
+  let zoomWindow = 0; // 0 = full video
+  let viewStart = 0;
+  let viewEnd = 0;
+
+  let assembling = false;
+  let statusMsg = '';
+  let errorMsg = '';
+
+  const fonts = ['Sans', 'Serif', 'Monospace', 'Arial', 'DejaVu Sans', 'Liberation Sans', 'Courier New', 'Georgia'];
+  const positions = [
+    { value: 'bottom-center', label: 'Bottom Center' },
+    { value: 'bottom-left', label: 'Bottom Left' },
+    { value: 'bottom-right', label: 'Bottom Right' },
+    { value: 'top-center', label: 'Top Center' },
+    { value: 'top-left', label: 'Top Left' },
+    { value: 'top-right', label: 'Top Right' },
+    { value: 'center', label: 'Center' }
+  ];
+
+  onMount(async () => {
+    try {
+      const [cfgRes, vidRes, musRes] = await Promise.all([
+        fetch('/api/config'),
+        fetch('/api/videos'),
+        fetch('/api/music')
+      ]);
+      if (cfgRes.ok) config = await cfgRes.json();
+      if (musRes.ok) musicThemes = await musRes.json();
+      if (vidRes.ok) {
+        videos = await vidRes.json();
+        const nextState = {};
+        for (const v of videos) {
+          nextState[v.filename] = {
+            include: false,
+            start: 0,
+            end: v.duration > 0 ? Number(v.duration.toFixed(3)) : 0,
+            text: '',
+            position: 'bottom-center',
+            font: config.default_font || 'Sans',
+            font_size: config.default_font_size || 36,
+            music_theme: '',
+            music_volume: 0.3
+          };
+        }
+        videoState = nextState;
+        if (videos.length > 0) selectVideo(videos[0].filename);
+      }
+    } catch (e) {
+      errorMsg = `Failed to load initial data: ${e.message}`;
+    }
+  });
+
+  $: selectedVideo = videos.find((v) => v.filename === selectedName) || null;
+  $: activeState = selectedName ? videoState[selectedName] : null;
+  $: includedCount = videos.filter((v) => videoState[v.filename]?.include).length;
+
+  function selectVideo(filename) {
+    selectedName = filename;
+    currentTime = videoState[filename]?.start ?? 0;
+    manualTimeInput = currentTime.toFixed(3);
+    zoomWindow = 0;
+    if (videoEl) {
+      videoEl.load();
+    }
+  }
+
+  function handleLoadedMetadata() {
+    duration = videoEl.duration || 0;
+    if (activeState && activeState.end === 0 && duration > 0) {
+      videoState[selectedName].end = Number(duration.toFixed(3));
+      videoState = videoState;
+    }
+    updateZoomBounds();
+    if (activeState) {
+      videoEl.currentTime = activeState.start;
+    }
+  }
+
+  function handleTimeUpdate() {
+    if (!videoEl) return;
+    currentTime = videoEl.currentTime;
+    manualTimeInput = currentTime.toFixed(3);
+    if (zoomWindow > 0 && (currentTime < viewStart || currentTime > viewEnd)) {
+      updateZoomBounds();
+    }
+  }
+
+  function updateZoomBounds() {
+    if (zoomWindow <= 0 || zoomWindow >= duration) {
+      viewStart = 0;
+      viewEnd = duration || 1;
+    } else {
+      let half = zoomWindow / 2;
+      viewStart = Math.max(0, currentTime - half);
+      viewEnd = Math.min(duration, viewStart + zoomWindow);
+      if (viewEnd - viewStart < zoomWindow) {
+        viewStart = Math.max(0, viewEnd - zoomWindow);
+      }
+    }
+  }
+
+  function zoomIn() {
+    if (!duration) return;
+    const currentSpan = zoomWindow > 0 ? zoomWindow : duration;
+    zoomWindow = Math.max(1, currentSpan / 2);
+    updateZoomBounds();
+  }
+
+  function zoomOut() {
+    if (!duration) return;
+    if (zoomWindow === 0) return;
+    const next = zoomWindow * 2;
+    zoomWindow = next >= duration ? 0 : next;
+    updateZoomBounds();
+  }
+
+  function resetZoom() {
+    zoomWindow = 0;
+    updateZoomBounds();
+  }
+
+  function onSliderInput(e) {
+    const t = parseFloat(e.target.value);
+    currentTime = t;
+    manualTimeInput = t.toFixed(3);
+    if (videoEl) videoEl.currentTime = t;
+  }
+
+  function applyManualTime() {
+    const t = parseFloat(manualTimeInput);
+    if (!Number.isNaN(t) && videoEl) {
+      const clamped = Math.max(0, Math.min(duration || t, t));
+      currentTime = clamped;
+      videoEl.currentTime = clamped;
+      updateZoomBounds();
+    }
+  }
+
+  function markStart() {
+    if (!activeState) return;
+    videoState[selectedName].start = Number(currentTime.toFixed(3));
+    if (videoState[selectedName].end < videoState[selectedName].start) {
+      videoState[selectedName].end = duration ? Number(duration.toFixed(3)) : videoState[selectedName].start;
+    }
+    videoState = videoState;
+  }
+
+  function markEnd() {
+    if (!activeState) return;
+    videoState[selectedName].end = Number(currentTime.toFixed(3));
+    if (videoState[selectedName].start > videoState[selectedName].end) {
+      videoState[selectedName].start = 0;
+    }
+    videoState = videoState;
+  }
+
+  async function assemble() {
+    errorMsg = '';
+    statusMsg = '';
+    const clips = videos
+      .filter((v) => videoState[v.filename]?.include)
+      .map((v) => {
+        const s = videoState[v.filename];
+        return {
+          filename: v.filename,
+          start: Number(s.start),
+          end: Number(s.end),
+          text: s.text,
+          position: s.position,
+          font: s.font,
+          font_size: Number(s.font_size),
+          music_theme: s.music_theme || null,
+          music_volume: Number(s.music_volume)
+        };
+      });
+
+    if (clips.length === 0) {
+      errorMsg = 'Select at least one video to assemble.';
+      return;
+    }
+
+    assembling = true;
+    statusMsg = `Assembling ${clips.length} video(s) with ffmpeg...`;
+    try {
+      const res = await fetch('/api/assemble', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clips, output_filename: config.output_filename })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errorMsg = data.detail || 'Assembly failed';
+        statusMsg = '';
+      } else {
+        statusMsg = `Done! Output saved to: ${data.output_path}`;
+      }
+    } catch (e) {
+      errorMsg = e.message;
+      statusMsg = '';
+    } finally {
+      assembling = false;
+    }
+  }
+</script>
+
+<div class="layout">
+  <aside class="sidebar">
+    <h2>Videos ({videos.length})</h2>
+    <div class="video-list">
+      {#each videos as v (v.filename)}
+        <div class="video-item" class:active={v.filename === selectedName}>
+          <input
+            type="checkbox"
+            bind:checked={videoState[v.filename].include}
+            title="Include in final video"
+          />
+          <button class="video-btn" on:click={() => selectVideo(v.filename)}>
+            <div class="vname">{v.filename}</div>
+            <div class="vmeta">
+              {v.timestamp} · {videoState[v.filename].start.toFixed(2)}s → {videoState[v.filename].end.toFixed(2)}s
+            </div>
+          </button>
+        </div>
+      {/each}
+    </div>
+
+    <div class="assemble-box">
+      <div class="output-info">Output: {config.output_filename}</div>
+      <button class="primary full" on:click={assemble} disabled={assembling || includedCount === 0}>
+        {assembling ? 'Assembling...' : `Assemble (${includedCount})`}
+      </button>
+      {#if statusMsg}<div class="msg ok">{statusMsg}</div>{/if}
+      {#if errorMsg}<div class="msg err">{errorMsg}</div>{/if}
+    </div>
+  </aside>
+
+  <main class="workspace">
+    {#if selectedVideo && activeState}
+      <div class="player-wrap">
+        <!-- svelte-ignore a11y-media-has-caption -->
+        <video
+          bind:this={videoEl}
+          src={selectedVideo.url}
+          controls
+          on:loadedmetadata={handleLoadedMetadata}
+          on:timeupdate={handleTimeUpdate}
+        ></video>
+      </div>
+
+      <div class="timeline-controls">
+        <div class="row">
+          <input
+            class="slider"
+            type="range"
+            min={viewStart}
+            max={viewEnd || 1}
+            step={zoomWindow > 0 && zoomWindow <= 10 ? 0.01 : 0.05}
+            value={currentTime}
+            on:input={onSliderInput}
+          />
+        </div>
+        <div class="row space-between">
+          <div class="group">
+            <label>Position (s):
+              <input
+                type="number"
+                step="0.01"
+                bind:value={manualTimeInput}
+                on:keydown={(e) => e.key === 'Enter' && applyManualTime()}
+                style="width: 100px"
+              />
+            </label>
+            <button on:click={applyManualTime}>Go</button>
+          </div>
+
+          <div class="group">
+            <button on:click={zoomIn}>Zoom In</button>
+            <button on:click={zoomOut}>Zoom Out</button>
+            <button on:click={resetZoom}>Reset Zoom</button>
+            <span class="muted">
+              Window: {viewStart.toFixed(2)}s – {viewEnd.toFixed(2)}s
+            </span>
+          </div>
+
+          <div class="group">
+            <button on:click={markStart}>Mark Start ({activeState.start.toFixed(2)}s)</button>
+            <button on:click={markEnd}>Mark End ({activeState.end.toFixed(2)}s)</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-grid">
+        <section class="card">
+          <h3>Text Overlay</h3>
+          <label class="field">
+            Overlay Text (bottom / chosen position)
+            <textarea rows="2" bind:value={activeState.text} placeholder="Enter text for this video..."></textarea>
+          </label>
+          <div class="row">
+            <label class="field flex1">
+              Position
+              <select bind:value={activeState.position}>
+                {#each positions as p}
+                  <option value={p.value}>{p.label}</option>
+                {/each}
+              </select>
+            </label>
+            <label class="field flex1">
+              Font
+              <select bind:value={activeState.font}>
+                {#each fonts as f}
+                  <option value={f}>{f}</option>
+                {/each}
+              </select>
+            </label>
+            <label class="field" style="width: 100px;">
+              Font Size
+              <input type="number" min="10" max="200" bind:value={activeState.font_size} />
+            </label>
+          </div>
+        </section>
+
+        <section class="card">
+          <h3>Music Theme</h3>
+          <label class="field">
+            Theme File
+            <select bind:value={activeState.music_theme}>
+              <option value="">-- None (Original Audio Only) --</option>
+              {#each musicThemes as m}
+                <option value={m}>{m}</option>
+              {/each}
+            </select>
+          </label>
+          <label class="field">
+            Music Volume: {Math.round(activeState.music_volume * 100)}%
+            <input
+              type="range"
+              min="0"
+              max="1.5"
+              step="0.05"
+              bind:value={activeState.music_volume}
+            />
+          </label>
+        </section>
+      </div>
+    {:else}
+      <p class="muted">No videos found in <code>video_dir</code>.</p>
+    {/if}
+  </main>
+</div>
+
+<style>
+  .layout {
+    display: grid;
+    grid-template-columns: 340px 1fr;
+    height: 100vh;
+  }
+  .sidebar {
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    padding: 12px;
+    overflow: hidden;
+  }
+  .sidebar h2 { margin: 4px 0 10px; font-size: 16px; }
+  .video-list {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .video-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+  }
+  .video-item.active {
+    background: #232c3d;
+    border-color: var(--accent);
+  }
+  .video-btn {
+    flex: 1;
+    text-align: left;
+    background: transparent;
+    border: none;
+    padding: 2px;
+    min-width: 0;
+  }
+  .vname {
+    font-size: 13px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .vmeta { font-size: 11px; color: var(--muted); }
+  .assemble-box {
+    border-top: 1px solid var(--border);
+    padding-top: 10px;
+    margin-top: 10px;
+  }
+  .output-info { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .full { width: 100%; padding: 10px; }
+  .msg { font-size: 12px; margin-top: 8px; word-break: break-word; }
+  .msg.ok { color: var(--ok); }
+  .msg.err { color: var(--danger); }
+
+  .workspace {
+    padding: 16px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .player-wrap video {
+    width: 100%;
+    max-height: 55vh;
+    background: #000;
+    border-radius: 8px;
+  }
+  .timeline-controls {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .slider { width: 100%; padding: 0; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .space-between { justify-content: space-between; }
+  .group { display: flex; gap: 6px; align-items: center; }
+  .muted { color: var(--muted); font-size: 12px; }
+
+  .settings-grid {
+    display: grid;
+    grid-template-columns: 1.5fr 1fr;
+    gap: 12px;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .card h3 { margin: 0; font-size: 14px; }
+  .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  .flex1 { flex: 1; }
+</style>

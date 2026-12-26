@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 1. Check required system binaries
+MISSING=()
+for cmd in ffmpeg ffprobe python3 node npm; do
+  if ! command -v "$cmd" >/dev/null 2>&1; then
+    MISSING+=("$cmd")
+  fi
+done
+
+if [[ ${#MISSING[@]} -gt 0 ]]; then
+  echo "ERROR: Missing required tools: ${MISSING[*]}" >&2
+  echo "Install them first (e.g., sudo apt install ffmpeg python3 python3-pip nodejs npm)" >&2
+  exit 1
+fi
+
+echo "Found: ffmpeg, ffprobe, $(python3 --version), node $(node --version), npm $(npm --version)"
+
+# 2. Create config.json if it doesn't exist
+if [[ ! -f "config.json" ]]; then
+  echo "Creating default config.json..."
+  cat > config.json << 'EOF'
+{
+  "video_dir": "/path/to/videos",
+  "music_theme_dir": "/path/to/music_themes",
+  "production_dir": "/path/to/production",
+  "output_filename": "assembled_output.mp4",
+  "server_port": 8000,
+  "default_font": "Sans",
+  "default_font_size": 36
+}
+EOF
+  echo "  -> Edit config.json with your actual directories before running."
+fi
+
+# 3. Install Python backend dependencies
+echo ""
+echo "Installing backend dependencies..."
+python3 -m pip install -r backend/requirements.txt
+
+# 4. Install Svelte frontend dependencies and build
+echo ""
+echo "Installing and building frontend..."
+npm --prefix frontend install
+npm --prefix frontend run build
+
+echo ""
+echo "========================================================"
+echo "Development environment is ready!"
+echo ""
+echo "To run the backend (serves API + built frontend):"
+echo "  python3 backend/main.py"
+echo ""
+echo "To run the Svelte dev server with hot reload:"
+echo "  npm --prefix frontend run dev"
+echo "========================================================"

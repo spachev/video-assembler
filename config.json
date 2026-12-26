@@ -1,0 +1,9 @@
+{
+  "video_dir": "../videos",
+  "music_theme_dir": "../music_themes",
+  "production_dir": "../production",
+  "output_filename": "assembled_output.mp4",
+  "server_port": 3000,
+  "default_font": "Sans",
+  "default_font_size": 36
+}
