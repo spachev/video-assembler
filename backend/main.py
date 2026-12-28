@@ -83,20 +83,23 @@ def escape_drawtext(text: str) -> str:
         .replace("\n", "\\n")
     )
 
-
-def get_position_expr(position: str) -> tuple[str, str]:
-    margin = 30
+def get_position_expr(
+    position: str,
+    margin_left: int = 30,
+    margin_right: int = 30,
+    margin_top: int = 30,
+    margin_bottom: int = 50,
+) -> tuple[str, str]:
     positions = {
-        "bottom-left": (f"{margin}", f"h-th-{margin}"),
-        "bottom-center": ("(w-text_w)/2", f"h-th-{margin}"),
-        "bottom-right": (f"w-tw-{margin}", f"h-th-{margin}"),
-        "top-left": (f"{margin}", f"{margin}"),
-        "top-center": ("(w-text_w)/2", f"{margin}"),
-        "top-right": (f"w-tw-{margin}", f"{margin}"),
+        "bottom-left": (f"{margin_left}", f"h-th-{margin_bottom}"),
+        "bottom-center": ("(w-text_w)/2", f"h-th-{margin_bottom}"),
+        "bottom-right": (f"w-tw-{margin_right}", f"h-th-{margin_bottom}"),
+        "top-left": (f"{margin_left}", f"{margin_top}"),
+        "top-center": ("(w-text_w)/2", f"{margin_top}"),
+        "top-right": (f"w-tw-{margin_right}", f"{margin_top}"),
         "center": ("(w-text_w)/2", "(h-text_h)/2"),
     }
     return positions.get(position, positions["bottom-center"])
-
 
 def has_audio_stream(video_path: Path) -> bool:
     cmd = [
@@ -199,7 +202,6 @@ def serve_music(filename: str):
         raise HTTPException(status_code=404, detail="Music file not found")
     return FileResponse(path)
 
-
 class ClipSpec(BaseModel):
     filename: str
     start: float
@@ -207,14 +209,38 @@ class ClipSpec(BaseModel):
     text: str = ""
     position: str = "bottom-center"
     font: str = "Sans"
-    font_size: int = 36
+    font_size: int = 60
+    rotation: int = 0  # 0, 90, 180, 270
     music_theme: Optional[str] = None
     music_volume: float = 0.3  # 0.0 to 2.0
+    disable_original_audio: bool = False
 
 
 class AssembleRequest(BaseModel):
     clips: List[ClipSpec]
     output_filename: Optional[str] = None
+
+@app.get("/api/productions")
+def list_productions():
+    cfg = load_config()
+    prod_dir = Path(cfg["production_dir"])
+    if not prod_dir.is_dir():
+        return []
+
+    items = []
+    for p in prod_dir.iterdir():
+        if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in VIDEO_EXTS:
+            stat = p.stat()
+            items.append(
+                {
+                    "filename": p.name,
+                    "size_bytes": stat.st_size,
+                    "modified": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
+                    "url": f"/api/media/production/{p.name}",
+                }
+            )
+    items.sort(key=lambda x: x["modified"], reverse=True)
+    return items
 
 @app.get("/api/media/production/{filename}")
 def serve_production(filename: str):
@@ -279,12 +305,20 @@ def assemble_video(req: AssembleRequest):
                     use_music = True
                     cmd.extend(["-stream_loop", "-1", "-i", str(music_file)])
 
-            # Video filter (text overlay)
-            vf_parts = [
+            # Video filter (rotation -> scale/pad -> text overlay)
+            vf_parts = []
+            if clip.rotation == 90:
+                vf_parts.append("transpose=1")
+            elif clip.rotation == 180:
+                vf_parts.append("transpose=1,transpose=1")
+            elif clip.rotation == 270:
+                vf_parts.append("transpose=2")
+
+            vf_parts.extend([
                 "scale=1920:1080:force_original_aspect_ratio=decrease",
                 "pad=1920:1080:(ow-iw)/2:(oh-ih)/2",
                 "fps=30",
-            ]
+            ])
             if clip.text.strip():
                 escaped = escape_drawtext(clip.text.strip())
                 x_expr, y_expr = get_position_expr(clip.position)
@@ -294,10 +328,10 @@ def assemble_video(req: AssembleRequest):
                 )
             vf = ",".join(vf_parts)
 
-            orig_has_audio = has_audio_stream(src)
+            use_orig_audio = has_audio_stream(src) and not clip.disable_original_audio
 
             if use_music:
-                if orig_has_audio:
+                if use_orig_audio:
                     filter_complex = (
                         f"[0:v]{vf}[v];"
                         f"[1:a]volume={clip.music_volume:.2f},atrim=0:{duration:.3f},asetpts=PTS-STARTPTS[m];"
@@ -311,7 +345,7 @@ def assemble_video(req: AssembleRequest):
                     )
                 cmd.extend(["-filter_complex", filter_complex, "-map", "[v]", "-map", "[a]"])
             else:
-                if orig_has_audio:
+                if use_orig_audio:
                     cmd.extend(["-vf", vf, "-map", "0:v:0", "-map", "0:a:0"])
                 else:
                     cmd.extend(
@@ -372,7 +406,6 @@ def assemble_video(req: AssembleRequest):
         "output_path": str(output_path),
         "clips_count": len(sorted_clips),
     }
-
 
 FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 if FRONTEND_DIST.is_dir():

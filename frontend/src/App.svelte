@@ -3,6 +3,7 @@
 
   let videos = [];
   let musicThemes = [];
+  let productions = [];
   let config = { default_font: 'Sans', default_font_size: 36, output_filename: 'assembled_output.mp4', production_dir: '' };
 
   let loading = true;
@@ -21,14 +22,23 @@
   let viewStart = 0;
   let viewEnd = 0;
 
+  let previewRotation = false;
+
   let assembling = false;
   let statusMsg = '';
   let errorMsg = '';
 
   let previewOutputName = '';
   let outputPreviewUrl = '';
+  let selectedProduction = '';
 
   const fonts = ['Sans', 'Serif', 'Monospace', 'Arial', 'DejaVu Sans', 'Liberation Sans', 'Courier New', 'Georgia'];
+  const rotations = [
+    { value: 0, label: '0° (None)' },
+    { value: 90, label: '90° Clockwise' },
+    { value: 180, label: '180°' },
+    { value: 270, label: '270° (90° Counter-CW)' }
+  ];
   const positions = [
     { value: 'bottom-center', label: 'Bottom Center' },
     { value: 'bottom-left', label: 'Bottom Left' },
@@ -49,6 +59,27 @@
       return `${name.slice(0, dot)}_${stamp}${name.slice(dot)}`;
     }
     return `${name}_${stamp}.mp4`;
+  }
+
+  async function loadProductions() {
+    try {
+      const res = await fetch('/api/productions');
+      if (res.ok) {
+        productions = await res.json();
+      }
+    } catch (e) {
+      console.error('Failed to load productions:', e);
+    }
+  }
+
+  function selectProduction(filename) {
+    selectedProduction = filename;
+    if (!filename) {
+      outputPreviewUrl = '';
+      return;
+    }
+    const found = productions.find((p) => p.filename === filename);
+    outputPreviewUrl = found ? found.url : `/api/media/production/${encodeURIComponent(filename)}`;
   }
 
   onMount(async () => {
@@ -75,13 +106,16 @@
             position: 'bottom-center',
             font: config.default_font || 'Sans',
             font_size: config.default_font_size || 36,
+            rotation: 0,
             music_theme: '',
-            music_volume: 0.3
+            music_volume: 0.3,
+            disable_original_audio: false
           };
         }
         videoState = nextState;
         if (videos.length > 0) selectVideo(videos[0].filename);
       }
+      await loadProductions();
     } catch (e) {
       errorMsg = `Failed to load initial data: ${e.message}`;
     } finally {
@@ -95,6 +129,7 @@
 
   function selectVideo(filename) {
     selectedName = filename;
+    previewRotation = false;
     currentTime = videoState[filename]?.start ?? 0;
     manualTimeInput = currentTime.toFixed(3);
     zoomWindow = 0;
@@ -196,7 +231,6 @@
   async function assemble() {
     errorMsg = '';
     statusMsg = '';
-    outputPreviewUrl = '';
 
     const clips = videos
       .filter((v) => videoState[v.filename]?.include)
@@ -210,8 +244,10 @@
           position: s.position,
           font: s.font,
           font_size: Number(s.font_size),
+          rotation: Number(s.rotation),
           music_theme: s.music_theme || null,
-          music_volume: Number(s.music_volume)
+          music_volume: Number(s.music_volume),
+          disable_original_audio: Boolean(s.disable_original_audio)
         };
       });
 
@@ -237,7 +273,8 @@
         statusMsg = '';
       } else {
         statusMsg = `Done! Output saved to: ${data.output_path}`;
-        outputPreviewUrl = `/api/media/production/${encodeURIComponent(outputName)}`;
+        await loadProductions();
+        selectProduction(outputName);
       }
     } catch (e) {
       errorMsg = e.message;
@@ -277,7 +314,7 @@
 
     <div class="assemble-box">
       <div class="output-info">
-        Output preview: <code>{previewOutputName || config.output_filename}</code>
+        Next output: <code>{previewOutputName || config.output_filename}</code>
       </div>
       <button class="primary full" on:click={assemble} disabled={assembling || includedCount === 0}>
         {assembling ? 'Assembling...' : `Assemble (${includedCount})`}
@@ -291,16 +328,26 @@
     {#if loading}
       <p class="muted">Loading...</p>
     {:else if selectedVideo && activeState}
-      <div class="player-wrap">
+      <div class="player-wrap" class:previewing-rotation={previewRotation}>
         <!-- svelte-ignore a11y-media-has-caption -->
         <video
           bind:this={videoEl}
           src={selectedVideo.url}
           controls
+          style={previewRotation ? `transform: rotate(${activeState.rotation}deg);` : ''}
           on:loadedmetadata={handleLoadedMetadata}
           on:timeupdate={handleTimeUpdate}
         ></video>
       </div>
+
+      {#if previewRotation}
+        <button
+          class="exit-preview-btn"
+          on:click={() => (previewRotation = false)}
+        >
+          Exit Preview
+        </button>
+      {/if}
 
       <div class="timeline-controls">
         <div class="row">
@@ -346,7 +393,7 @@
 
       <div class="settings-grid">
         <section class="card">
-          <h3>Text Overlay</h3>
+          <h3>Text Overlay &amp; Rotation</h3>
           <label class="field">
             Overlay Text (bottom / chosen position)
             <textarea rows="2" bind:value={activeState.text} placeholder="Enter text for this video..."></textarea>
@@ -368,9 +415,27 @@
                 {/each}
               </select>
             </label>
-            <label class="field" style="width: 100px;">
+            <label class="field" style="width: 90px;">
               Font Size
               <input type="number" min="10" max="200" bind:value={activeState.font_size} />
+            </label>
+            <label class="field" style="width: 220px;">
+              Rotation
+              <div class="row" style="flex-wrap: nowrap;">
+                <select bind:value={activeState.rotation} style="flex: 1; min-width: 0;">
+                  {#each rotations as r}
+                    <option value={r.value}>{r.label}</option>
+                  {/each}
+                </select>
+                <button
+                  type="button"
+                  on:click={() => (previewRotation = true)}
+                  disabled={activeState.rotation === 0}
+                  title="Preview rotated video"
+                >
+                  Preview
+                </button>
+              </div>
             </label>
           </div>
         </section>
@@ -386,6 +451,10 @@
               {/each}
             </select>
           </label>
+          <label class="checkbox-field">
+            <input type="checkbox" bind:checked={activeState.disable_original_audio} />
+            Disable original soundtrack (use music theme only)
+          </label>
           <label class="field">
             Music Volume: {Math.round(activeState.music_volume * 100)}%
             <input
@@ -399,13 +468,31 @@
         </section>
       </div>
 
-      {#if outputPreviewUrl}
-        <section class="card">
-          <h3>Output Preview ({previewOutputName})</h3>
-          <!-- svelte-ignore a11y-media-has-caption -->
-          <video class="output-video" src={outputPreviewUrl} controls></video>
-        </section>
-      {/if}
+      <section class="card">
+        <div class="row space-between">
+          <h3>Assembled Output Preview ({productions.length})</h3>
+          <button on:click={loadProductions}>Refresh List</button>
+        </div>
+        {#if productions.length === 0}
+          <p class="muted">No assembled videos in <code>production_dir</code> yet.</p>
+        {:else}
+          <label class="field">
+            Select Assembly to View
+            <select value={selectedProduction} on:change={(e) => selectProduction(e.target.value)}>
+              <option value="">-- Choose an assembly --</option>
+              {#each productions as p (p.filename)}
+                <option value={p.filename}>
+                  {p.filename} ({p.modified} · {(p.size_bytes / 1048576).toFixed(1)} MB)
+                </option>
+              {/each}
+            </select>
+          </label>
+          {#if outputPreviewUrl}
+            <!-- svelte-ignore a11y-media-has-caption -->
+            <video class="output-video" src={outputPreviewUrl} controls></video>
+          {/if}
+        {/if}
+      </section>
     {:else}
       <p class="muted">No videos found in <code>video_dir</code>.</p>
     {/if}
@@ -486,6 +573,25 @@
     background: #000;
     border-radius: 8px;
   }
+  .player-wrap.previewing-rotation {
+    position: relative;
+    z-index: 1000;
+  }
+  .exit-preview-btn {
+    position: fixed;
+    top: 16px;
+    right: 16px;
+    z-index: 9999;
+    background: var(--danger);
+    border-color: var(--danger);
+    color: #fff;
+    font-weight: 600;
+    padding: 10px 18px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
+  }
+  .exit-preview-btn:hover {
+    filter: brightness(1.1);
+  }
   .timeline-controls {
     background: var(--panel);
     border: 1px solid var(--border);
@@ -517,5 +623,6 @@
   }
   .card h3 { margin: 0; font-size: 14px; }
   .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  .checkbox-field { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); }
   .flex1 { flex: 1; }
 </style>
