@@ -270,6 +270,10 @@ def assemble_video(req: AssembleRequest):
         req.clips, key=lambda c: parse_timestamp_from_name(c.filename)
     )
 
+    # Track cumulative playback position (in seconds) per music theme file
+    music_offsets: dict[str, float] = {}
+    music_durations: dict[str, float] = {}
+
     with tempfile.TemporaryDirectory() as tmpdir:
         segment_paths = []
         tmp_path = Path(tmpdir)
@@ -299,10 +303,19 @@ def assemble_video(req: AssembleRequest):
             ]
 
             use_music = False
+            music_start = 0.0
             if clip.music_theme:
                 music_file = (music_dir / clip.music_theme).resolve()
                 if music_file.is_file():
                     use_music = True
+                    if clip.music_theme not in music_durations:
+                        music_durations[clip.music_theme] = get_video_duration(music_file)
+                    track_dur = music_durations[clip.music_theme]
+
+                    raw_offset = music_offsets.get(clip.music_theme, 0.0)
+                    music_start = (raw_offset % track_dur) if track_dur > 0 else raw_offset
+                    music_offsets[clip.music_theme] = raw_offset + duration
+
                     cmd.extend(["-stream_loop", "-1", "-i", str(music_file)])
 
             # Video filter (rotation -> scale/pad -> text overlay)
@@ -331,17 +344,20 @@ def assemble_video(req: AssembleRequest):
             use_orig_audio = has_audio_stream(src) and not clip.disable_original_audio
 
             if use_music:
+                music_end = music_start + duration
                 if use_orig_audio:
                     filter_complex = (
                         f"[0:v]{vf}[v];"
-                        f"[1:a]volume={clip.music_volume:.2f},atrim=0:{duration:.3f},asetpts=PTS-STARTPTS[m];"
+                        f"[1:a]atrim=start={music_start:.3f}:end={music_end:.3f},"
+                        f"asetpts=PTS-STARTPTS,volume={clip.music_volume:.2f}[m];"
                         f"[0:a]aresample=48000[oa];"
                         f"[oa][m]amix=inputs=2:duration=first:dropout_transition=2[a]"
                     )
                 else:
                     filter_complex = (
                         f"[0:v]{vf}[v];"
-                        f"[1:a]volume={clip.music_volume:.2f},atrim=0:{duration:.3f},asetpts=PTS-STARTPTS,aresample=48000[a]"
+                        f"[1:a]atrim=start={music_start:.3f}:end={music_end:.3f},"
+                        f"asetpts=PTS-STARTPTS,volume={clip.music_volume:.2f},aresample=48000[a]"
                     )
                 cmd.extend(["-filter_complex", filter_complex, "-map", "[v]", "-map", "[a]"])
             else:
