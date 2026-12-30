@@ -4,7 +4,11 @@ import subprocess
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
+
+import os
+from typing import Any, List, Optional
+
+STATE_PATH = Path(__file__).resolve().parent.parent / "ui_state.json"
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,6 +20,7 @@ CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.json"
 
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"}
 AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}
+STATE_PATH = Path(__file__).resolve().parent.parent / "ui_state.json"
 
 app = FastAPI(title="Video Slice Assembler")
 
@@ -135,6 +140,23 @@ def get_video_duration(video_path: Path) -> float:
     except ValueError:
         return 0.0
 
+@app.get("/api/state")
+def get_ui_state():
+    if not STATE_PATH.is_file():
+        return {}
+    try:
+        with open(STATE_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+@app.post("/api/state")
+def save_ui_state(state: dict[str, Any]):
+    tmp_path = STATE_PATH.with_suffix(".json.tmp")
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=2)
+    os.replace(tmp_path, STATE_PATH)
+    return {"status": "ok"}
 
 @app.get("/api/config")
 def get_config():

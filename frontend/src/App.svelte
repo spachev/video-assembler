@@ -1,10 +1,14 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
 
   let videos = [];
   let musicThemes = [];
   let productions = [];
-  let config = { default_font: 'Sans', default_font_size: 36, output_filename: 'assembled_output.mp4', production_dir: '' };
+  let config = { default_font: 'Sans', default_font_size: 60, output_filename: 'assembled_output.mp4', production_dir: '' };
+
+  let saveTimer = null;
+  let lastSavedPayload = '';
+  let stateRestored = false;
 
   let loading = true;
 
@@ -82,44 +86,112 @@
     outputPreviewUrl = found ? found.url : `/api/media/production/${encodeURIComponent(filename)}`;
   }
 
+  function buildUiStatePayload() {
+    return {
+      selectedName,
+      videoState,
+      selectedProduction,
+      previewOutputName,
+      currentTime,
+      zoomWindow
+    };
+  }
+
+  async function persistStateIfChanged() {
+    if (loading || !stateRestored) return;
+    const payload = buildUiStatePayload();
+    const serialized = JSON.stringify(payload);
+    if (serialized === lastSavedPayload) return;
+
+    try {
+      const res = await fetch('/api/state', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: serialized
+      });
+      if (res.ok) {
+        lastSavedPayload = serialized;
+      }
+    } catch (e) {
+      // Backend may be restarting; retry on the next 1-second tick
+    }
+  }
+
   onMount(async () => {
     try {
-      const [cfgRes, vidRes, musRes] = await Promise.all([
+      const [cfgRes, vidRes, musRes, stateRes] = await Promise.all([
         fetch('/api/config'),
         fetch('/api/videos'),
-        fetch('/api/music')
+        fetch('/api/music'),
+        fetch('/api/state')
       ]);
       if (cfgRes.ok) {
         config = await cfgRes.json();
         previewOutputName = buildTimestampedFilename(config.output_filename);
       }
       if (musRes.ok) musicThemes = await musRes.json();
+
+      const saved = stateRes.ok ? await stateRes.json() : {};
+      const savedVideoState = saved && typeof saved.videoState === 'object' ? saved.videoState : {};
+
       if (vidRes.ok) {
         videos = await vidRes.json();
         const nextState = {};
         for (const v of videos) {
-          nextState[v.filename] = {
+          const defaults = {
             include: false,
             start: 0,
             end: v.duration > 0 ? Number(v.duration.toFixed(3)) : 0,
             text: '',
-            position: 'bottom-center',
+            position: 'top-center',
             font: config.default_font || 'Sans',
-            font_size: config.default_font_size || 36,
+            font_size: config.default_font_size || 60,
             rotation: 0,
             music_theme: '',
             music_volume: 0.3,
             disable_original_audio: false
           };
+          nextState[v.filename] = savedVideoState[v.filename]
+            ? { ...defaults, ...savedVideoState[v.filename] }
+            : defaults;
         }
         videoState = nextState;
-        if (videos.length > 0) selectVideo(videos[0].filename);
+
+        if (saved.selectedName && nextState[saved.selectedName]) {
+          selectedName = saved.selectedName;
+          currentTime = typeof saved.currentTime === 'number'
+            ? saved.currentTime
+            : (nextState[saved.selectedName].start ?? 0);
+          manualTimeInput = currentTime.toFixed(3);
+          zoomWindow = typeof saved.zoomWindow === 'number' ? saved.zoomWindow : 0;
+        } else if (videos.length > 0) {
+          selectVideo(videos[0].filename);
+        }
       }
+
+      if (saved.previewOutputName) {
+        previewOutputName = saved.previewOutputName;
+      }
+
       await loadProductions();
+      if (saved.selectedProduction) {
+        selectProduction(saved.selectedProduction);
+      }
+
+      lastSavedPayload = JSON.stringify(buildUiStatePayload());
+      stateRestored = true;
+      saveTimer = setInterval(persistStateIfChanged, 1000);
     } catch (e) {
       errorMsg = `Failed to load initial data: ${e.message}`;
     } finally {
       loading = false;
+    }
+  });
+
+  onDestroy(() => {
+    if (saveTimer) {
+      clearInterval(saveTimer);
+      saveTimer = null;
     }
   });
 
@@ -128,6 +200,19 @@
   $: includedCount = videos.filter((v) => videoState[v.filename]?.include).length;
 
   function selectVideo(filename) {
+    if (selectedName && selectedName !== filename && videoState[selectedName] && videoState[filename]) {
+      const prev = videoState[selectedName];
+      videoState[filename] = {
+        ...videoState[filename],
+        font: prev.font,
+        font_size: prev.font_size,
+        music_theme: prev.music_theme,
+        disable_original_audio: prev.disable_original_audio,
+        position: prev.position
+      };
+      videoState = videoState;
+    }
+
     selectedName = filename;
     previewRotation = false;
     currentTime = videoState[filename]?.start ?? 0;
@@ -296,17 +381,18 @@
       {:else}
         {#each videos as v (v.filename)}
           <div class="video-item" class:active={v.filename === selectedName}>
-            <input
-              type="checkbox"
-              bind:checked={videoState[v.filename].include}
-              title="Include in final video"
-            />
             <button class="video-btn" on:click={() => selectVideo(v.filename)}>
               <div class="vname">{v.filename}</div>
               <div class="vmeta">
                 {v.timestamp} · {videoState[v.filename].start.toFixed(2)}s → {videoState[v.filename].end.toFixed(2)}s
               </div>
             </button>
+                        <input
+              type="checkbox"
+              bind:checked={videoState[v.filename].include}
+              title="Include in final video"
+            />
+
           </div>
         {/each}
       {/if}
