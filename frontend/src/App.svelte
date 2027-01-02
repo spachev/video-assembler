@@ -10,6 +10,10 @@
   let lastSavedPayload = '';
   let stateRestored = false;
 
+  let draggedIndex = null;
+  let dragOverIndex = null;
+
+
   let loading = true;
 
   // Map of filename -> settings object (persists while switching videos)
@@ -86,9 +90,47 @@
     outputPreviewUrl = found ? found.url : `/api/media/production/${encodeURIComponent(filename)}`;
   }
 
+    function handleDragStart(event, index) {
+    draggedIndex = index;
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', String(index));
+  }
+
+  function handleDragOver(event, index) {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    if (dragOverIndex !== index) {
+      dragOverIndex = index;
+    }
+  }
+
+  function handleDrop(event, targetIndex) {
+    event.preventDefault();
+    if (draggedIndex === null || draggedIndex === targetIndex) {
+      draggedIndex = null;
+      dragOverIndex = null;
+      return;
+    }
+
+    const updated = [...videos];
+    const [moved] = updated.splice(draggedIndex, 1);
+    updated.splice(targetIndex, 0, moved);
+    videos = updated;
+
+    draggedIndex = null;
+    dragOverIndex = null;
+  }
+
+  function handleDragEnd() {
+    draggedIndex = null;
+    dragOverIndex = null;
+  }
+
+
   function buildUiStatePayload() {
     return {
       selectedName,
+      videoOrder: videos.map((v) => v.filename),
       videoState,
       selectedProduction,
       previewOutputName,
@@ -136,6 +178,15 @@
 
       if (vidRes.ok) {
         videos = await vidRes.json();
+        if (Array.isArray(saved.videoOrder) && saved.videoOrder.length > 0) {
+          const orderMap = new Map(saved.videoOrder.map((name, i) => [name, i]));
+          videos = [...videos].sort((a, b) => {
+            const ia = orderMap.has(a.filename) ? orderMap.get(a.filename) : Number.MAX_SAFE_INTEGER;
+            const ib = orderMap.has(b.filename) ? orderMap.get(b.filename) : Number.MAX_SAFE_INTEGER;
+            return ia - ib;
+          });
+        }
+
         const nextState = {};
         for (const v of videos) {
           const defaults = {
@@ -379,20 +430,32 @@
       {:else if videos.length === 0}
         <p class="muted">No videos found in <code>video_dir</code>.</p>
       {:else}
-        {#each videos as v (v.filename)}
-          <div class="video-item" class:active={v.filename === selectedName}>
+
+                {#each videos as v, idx (v.filename)}
+          <!-- svelte-ignore a11y-no-static-element-interactions -->
+          <div
+            class="video-item"
+            class:active={v.filename === selectedName}
+            class:dragging={draggedIndex === idx}
+            class:drag-over={dragOverIndex === idx && draggedIndex !== idx}
+            draggable="true"
+            on:dragstart={(e) => handleDragStart(e, idx)}
+            on:dragover={(e) => handleDragOver(e, idx)}
+            on:drop={(e) => handleDrop(e, idx)}
+            on:dragend={handleDragEnd}
+          >
+            <span class="drag-handle" title="Drag to reorder">⋮⋮</span>
             <button class="video-btn" on:click={() => selectVideo(v.filename)}>
               <div class="vname">{v.filename}</div>
               <div class="vmeta">
                 {v.timestamp} · {videoState[v.filename].start.toFixed(2)}s → {videoState[v.filename].end.toFixed(2)}s
               </div>
             </button>
-                        <input
+            <input
               type="checkbox"
               bind:checked={videoState[v.filename].include}
               title="Include in final video"
             />
-
           </div>
         {/each}
       {/if}
@@ -586,6 +649,24 @@
 </div>
 
 <style>
+  .drag-handle {
+    cursor: grab;
+    color: var(--muted);
+    font-size: 14px;
+    line-height: 1;
+    user-select: none;
+    padding: 2px 3px;
+  }
+  .drag-handle:active {
+    cursor: grabbing;
+  }
+  .video-item.dragging {
+    opacity: 0.45;
+  }
+  .video-item.drag-over {
+    border-top: 2px solid var(--accent);
+  }
+
   .layout {
     display: grid;
     grid-template-columns: 340px 1fr;

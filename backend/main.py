@@ -287,11 +287,7 @@ def assemble_video(req: AssembleRequest):
     output_name = req.output_filename or cfg.get("output_filename", "assembled_output.mp4")
     output_path = prod_dir / output_name
 
-    # Ensure clips are always spliced in chronological order
-    sorted_clips = sorted(
-        req.clips, key=lambda c: parse_timestamp_from_name(c.filename)
-    )
-
+    sorted_clips = req.clips
     # Track cumulative playback position (in seconds) per music theme file
     music_offsets: dict[str, float] = {}
     music_durations: dict[str, float] = {}
